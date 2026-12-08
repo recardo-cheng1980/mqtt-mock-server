@@ -1,0 +1,8 @@
+{
+  "name": "iq9075-test-acs",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "genieacs": "1.2.16"
+  }
+}

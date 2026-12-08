@@ -1,0 +1,57 @@
+services:
+  tr069-db:
+    image: mongo:7.0.16@sha256:c630c59342c1493d50345136df2af14a76b9e827dd5316bfabee07a0880a5f3a
+    restart: unless-stopped
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25"]
+    mem_limit: 768m
+    volumes:
+      - tr069-db:/data/db
+    networks:
+      - tr069-internal
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  tr069-cwmp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      GENIEACS_MONGODB_CONNECTION_URL: mongodb://tr069-db:27017/genieacs
+      GENIEACS_CWMP_INTERFACE: 0.0.0.0
+      GENIEACS_CWMP_PORT: "7547"
+      GENIEACS_CWMP_WORKER_PROCESSES: "1"
+    depends_on:
+      tr069-db:
+        condition: service_healthy
+    networks:
+      - tr069-internal
+
+  tr069-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.proxy
+    restart: unless-stopped
+    mem_limit: 96m
+    ports:
+      - "${TR069_ACS_BIND:-0.0.0.0}:${TR069_ACS_PORT:-8754}:8754"
+    volumes:
+      - ${TR069_SERVER_CERT:-/etc/app/certs/fullchain.pem}:/etc/tr069-server/fullchain.pem:ro
+      - ${TR069_SERVER_KEY:-/etc/app/certs/privkey.pem}:/etc/tr069-server/privkey.pem:ro
+    depends_on:
+      - tr069-cwmp
+    networks:
+      - default
+      - tr069-internal
+
+networks:
+  tr069-internal:
+    internal: true
+
+volumes:
+  tr069-db:
