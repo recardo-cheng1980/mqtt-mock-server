@@ -40,6 +40,7 @@ services:
     mem_limit: 96m
     ports:
       - "${TR069_ACS_BIND:-0.0.0.0}:${TR069_ACS_PORT:-8754}:8754"
+      - "${TR069_SERVER_TLS_BIND:-0.0.0.0}:${TR069_SERVER_TLS_PORT:-8755}:8755"
     volumes:
       - ${TR069_SERVER_CERT:-/etc/app/certs/fullchain.pem}:/etc/tr069-server/fullchain.pem:ro
       - ${TR069_SERVER_KEY:-/etc/app/certs/privkey.pem}:/etc/tr069-server/privkey.pem:ro
