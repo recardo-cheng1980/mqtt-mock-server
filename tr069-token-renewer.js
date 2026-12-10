@@ -5,7 +5,7 @@ const { readFileSecure } = require('./tr069-issuer-api');
 
 // Only the dedicated issuer token can renew itself. Never log its value or
 // the Vault response, which may contain credentials.
-function renewTr069Token(env = process.env, request = https.request) {
+function renewTr069Token(env = process.env, request = https.request, userAgent = 'IQ9075-TR069-Token-Renewer/1.0') {
   return new Promise((resolve) => {
     let origin, token;
     try {
@@ -23,7 +23,7 @@ function renewTr069Token(env = process.env, request = https.request) {
     try {
       req = request(new URL('/v1/auth/token/renew-self', origin), { method: 'POST', headers: {
         'X-Vault-Token': token, 'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body), 'User-Agent': 'IQ9075-TR069-Token-Renewer/1.0'
+        'Content-Length': Buffer.byteLength(body), 'User-Agent': userAgent
       } }, (response) => {
         response.on('data', (chunk) => {
           total += chunk.length;

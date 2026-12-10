@@ -110,6 +110,9 @@ services:
       # the operational pki/sign/gateway mount (factory/enrollment CA kept
       # distinct from the operational CA per docs/dual-identities-and-reset-recovery.md).
       - VAULT_IDEVID_PKI_TOKEN=${VAULT_IDEVID_PKI_TOKEN:-}
+      # Explicit empty value selects the legacy environment-token path.
+      - VAULT_IDEVID_PKI_TOKEN_FILE=${VAULT_IDEVID_PKI_TOKEN_FILE-/app/commission-state/idevid-issuer/vault-token}
+      - VAULT_IDEVID_RENEW_SECONDS=${VAULT_IDEVID_RENEW_SECONDS:-21600}
       - VAULT_IDEVID_PKI_MOUNT=${VAULT_IDEVID_PKI_MOUNT:-pki_idevid}
       - VAULT_IDEVID_PKI_ROLE=${VAULT_IDEVID_PKI_ROLE:-idevid}
       - VAULT_IDEVID_TTL=${VAULT_IDEVID_TTL:-87600h}

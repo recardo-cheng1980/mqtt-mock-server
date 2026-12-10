@@ -11,6 +11,8 @@ const { loadOperationalClientCa } = require('./mqtt-client-trust');
 const { createTr069ClientPolicyHandler } = require('./tr069-client-policy-api');
 const { createTr069IssuerHandler } = require('./tr069-issuer-api');
 const { startTr069TokenRenewer } = require('./tr069-token-renewer');
+const { startIdevidTokenRenewer } = require('./idevid-token-renewer');
+const { issuerToken, boundedTtl, fetchIssuer } = require('./idevid-issuer');
 const { parseRoot } = require('./service-certificate-policy');
 const { mqttPeerAllowed } = require('./mqtt-service-policy');
 const { parseTrustedRoots, isFactoryPeer, ReadinessChallenges, clientPublishAllowed, forwardAllowed } = require('./commission-readiness');
@@ -479,6 +481,7 @@ async function startMqttServer() {
     //The http part
     const app = express();
     startTr069TokenRenewer();
+    startIdevidTokenRenewer();
 
     // The issuing endpoint parses only a small request and is mounted before
     // the general logger so operator credentials and CSRs are never logged.
@@ -1209,9 +1212,7 @@ async function startMqttServer() {
     // ────────────────────────────────────────────────────────────────────────
 
     async function vaultIdevidSign(csrPem, deviceId) {
-      if (!process.env.VAULT_IDEVID_PKI_TOKEN) {
-        throw new Error('VAULT_IDEVID_PKI_TOKEN not configured on this server');
-      }
+      const token = issuerToken(process.env);
       const vaultAddr = process.env.VAULT_ADDR;
       if (!vaultAddr) {
         throw new Error('VAULT_ADDR not configured on this server');
@@ -1219,13 +1220,16 @@ async function startMqttServer() {
       const mount = process.env.VAULT_IDEVID_PKI_MOUNT || 'pki_idevid';
       const role = process.env.VAULT_IDEVID_PKI_ROLE || 'idevid';
       const commonName = `${deviceId}.${idevidSubjectSuffix()}`;
+      if (!/^[A-Za-z0-9_-]+$/.test(role)) throw new Error('invalid IDevID role');
+      const issuer = await fetchIssuer(vaultAddr, mount);
+      const ttl = boundedTtl(process.env.VAULT_IDEVID_TTL || '87600h', issuer, idevidRoots);
 
       const body = JSON.stringify({
         csr: csrPem,
         common_name: commonName,
         // IDevID is meant to last the device's lifetime — long TTL, not the
         // short-lived rotation cadence used for operational (LDevID) certs.
-        ttl: process.env.VAULT_IDEVID_TTL || '87600h'
+        ttl
       });
 
       return new Promise((resolve, reject) => {
@@ -1233,7 +1237,7 @@ async function startMqttServer() {
         const vaultReq = https.request(url, {
           method: 'POST',
           headers: {
-            'X-Vault-Token': process.env.VAULT_IDEVID_PKI_TOKEN,
+            'X-Vault-Token': token,
             'Content-Type': 'application/json',
             'Content-Length': Buffer.byteLength(body)
           }
