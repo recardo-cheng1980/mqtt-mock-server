@@ -94,6 +94,9 @@ services:
       # to only auth/approle/role/my-app-role/{role-id,secret-id} — see
       # docs/kms/provision-server-commission-endpoint-plan.md in uct-iq9075.
       - VAULT_COMMISSION_TOKEN=${VAULT_COMMISSION_TOKEN:-}
+      # Set explicitly empty to use the legacy environment token instead.
+      - VAULT_COMMISSION_TOKEN_FILE=${VAULT_COMMISSION_TOKEN_FILE-/app/commission-state/commission-issuer/vault-token}
+      - VAULT_COMMISSION_RENEW_SECONDS=${VAULT_COMMISSION_RENEW_SECONDS:-21600}
       - VAULT_APPROLE_ROLE=${VAULT_APPROLE_ROLE:-my-app-role}
       # Exact Issuer CN of the pki_idevid mount's signing cert (e.g. via
       # `vault read pki_idevid/cert/ca | openssl x509 -noout -issuer`) — the

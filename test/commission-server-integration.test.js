@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const tls = require('node:tls');
+const https = require('node:https');
 const mqtt = require('mqtt-packet');
 const { spawn, execFileSync } = require('node:child_process');
 
@@ -14,7 +15,7 @@ test('real broker challenges the authenticated device before publishing a commis
   const src = path.resolve(__dirname, '..');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commission-integration-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'idevid-issuer.js', 'idevid-token-renewer.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
+  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'idevid-issuer.js', 'idevid-token-renewer.js', 'commission-token.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
     fs.copyFileSync(path.join(src, name), path.join(dir, name));
   }
   fs.symlinkSync(path.join(src, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
@@ -48,6 +49,23 @@ test('real broker challenges the authenticated device before publishing a commis
       '-days','1','-extfile',`${service}.ext`]);
   }
   fs.copyFileSync(path.join(dir,'certs/old-ca.crt'),path.join(dir,'certs/root-ca.crt'));
+  run(['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
+    '-addext','subjectAltName=IP:127.0.0.1','-keyout','vault.key','-out','vault.crt']);
+  const tokenFile=path.join(dir,'vault-commission.token');
+  fs.writeFileSync(tokenFile,'fixture-commission-token\n',{mode:0o600});
+  const vaultCalls=[];
+  const vault=https.createServer({key:fs.readFileSync(path.join(dir,'vault.key')),
+    cert:fs.readFileSync(path.join(dir,'vault.crt'))},(req,res)=>{
+    vaultCalls.push({path:req.url,token:req.headers['x-vault-token']});
+    req.resume(); req.on('end',()=>{
+      if(req.url==='/v1/auth/token/renew-self') return res.end(JSON.stringify({auth:{renewable:true,lease_duration:2592000}}));
+      if(req.url==='/v1/auth/approle/role/my-app-role/role-id') return res.end(JSON.stringify({data:{role_id:'fixture-role'}}));
+      if(req.url==='/v1/auth/approle/role/my-app-role/secret-id') return res.end(JSON.stringify({data:{secret_id:'fixture-secret'}}));
+      res.writeHead(404).end();
+    });
+  });
+  await new Promise(resolve=>vault.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>vault.close(resolve)));
   const freePort = async () => {
     const s = net.createServer();
     await new Promise(resolve => s.listen(0,'127.0.0.1',resolve));
@@ -61,15 +79,19 @@ test('real broker challenges the authenticated device before publishing a commis
   fs.writeFileSync(shim, `const net=require('node:net'); const old=net.Server.prototype.listen;
 net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]===3000?Number(process.env.TEST_HTTP_PORT):Number(process.env.TEST_MQTT_PORT);if(typeof a[1]==='function')a.splice(1,0,'127.0.0.1');else a[1]='127.0.0.1';}return old.apply(this,a);};\n`);
   const child = spawn(process.execPath, [path.join(dir,'mqtt.js')], {
-    cwd:dir, stdio:'ignore', env:{PATH:process.env.PATH, HOME:dir, NODE_OPTIONS:`--require=${shim}`,
+    cwd:dir, stdio:['ignore','pipe','pipe'], env:{PATH:process.env.PATH, HOME:dir, NODE_OPTIONS:`--require=${shim}`,
       TEST_HTTP_PORT:String(httpPort), TEST_MQTT_PORT:String(mqttPort), IDEVID_ISSUE_API_KEY:'test-operator',
       IDEVID_CA_ISSUER_CN:'Factory CA', IDEVID_SUBJECT_SUFFIX:'factory.example',
+      NODE_EXTRA_CA_CERTS:path.join(dir,'vault.crt'), VAULT_ADDR:`https://127.0.0.1:${vault.address().port}`,
+      VAULT_COMMISSION_TOKEN_FILE:tokenFile, VAULT_COMMISSION_TOKEN:'legacy-token',
       MQTT_OPERATIONAL_CA_FILE:path.join(dir,'certs','operational-ca.crt')}
   });
+  let childOutput='';
+  for (const stream of [child.stdout,child.stderr]) stream.on('data',chunk=>{ childOutput=(childOutput+chunk).slice(-10000); });
   t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
   const base=`http://127.0.0.1:${httpPort}`;
   for (let n=0; n<100; n++) {
-    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}`);
+    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}: ${childOutput}`);
     try { if ((await fetch(`${base}/version`)).ok) break; } catch (_) {}
     await new Promise(resolve => setTimeout(resolve, 100));
     if (n===99) throw new Error('server did not start');
@@ -80,10 +102,11 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
   await new Promise((resolve,reject) => { socket.once('secureConnect',resolve); socket.once('error',reject); });
   const parser=mqtt.parser(); socket.on('data',chunk=>parser.parse(chunk));
   const send=packet=>socket.write(mqtt.generate(packet));
-  let reportReady=true, commands=0;
+  let reportReady=true, commands=0, commissionResult;
   const subscribed = new Promise(resolve => parser.on('packet', packet => {
     if (packet.cmd==='connack') send({cmd:'subscribe',messageId:1,qos:1,subscriptions:[
-      {topic:'commission/kms-123/readiness-request',qos:0},{topic:'commission/kms-123/command',qos:0}]});
+      {topic:'commission/kms-123/readiness-request',qos:0},{topic:'commission/kms-123/command',qos:0},
+      {topic:'commission/kms-123/result',qos:0}]});
     if (packet.cmd==='suback') resolve();
     if (packet.cmd==='publish' && packet.topic.endsWith('/readiness-request')) {
       const request=JSON.parse(packet.payload.toString());
@@ -91,6 +114,7 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
         payload:JSON.stringify({version:1,request_id:request.request_id,ready:reportReady})});
     }
     if (packet.cmd==='publish' && packet.topic.endsWith('/command')) commands++;
+    if (packet.cmd==='publish' && packet.topic.endsWith('/result')) commissionResult=JSON.parse(packet.payload.toString());
   }));
   send({cmd:'connect',protocolId:'MQTT',protocolVersion:4,clientId:'factory-test',clean:true,keepalive:30});
   await subscribed;
@@ -103,6 +127,12 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
   assert.equal((await post('ready')).status,202);
   for (let n=0; n<20 && commands===0; n++) await new Promise(resolve=>setTimeout(resolve,25));
   assert.equal(commands,1);
+  send({cmd:'publish',topic:'commission/kms-123/request',qos:0,payload:JSON.stringify({device_id:'kms-123'})});
+  for (let n=0; n<100 && !commissionResult; n++) await new Promise(resolve=>setTimeout(resolve,25));
+  assert.deepEqual(commissionResult,{role_id:'fixture-role',secret_id:'fixture-secret'});
+  const operations=vaultCalls.filter(call=>call.path.includes('/auth/approle/'));
+  assert.deepEqual(operations.map(call=>call.path),['/v1/auth/approle/role/my-app-role/role-id','/v1/auth/approle/role/my-app-role/secret-id']);
+  assert.ok(operations.every(call=>call.token==='fixture-commission-token'));
   async function brokerAccepts(prefix, port = mqttPort) {
     const basename = prefix === 'device' ? 'device' : `${prefix}-client`;
     const client=tls.connect({host:'127.0.0.1',port,rejectUnauthorized:false,

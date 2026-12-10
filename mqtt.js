@@ -12,6 +12,7 @@ const { createTr069ClientPolicyHandler } = require('./tr069-client-policy-api');
 const { createTr069IssuerHandler } = require('./tr069-issuer-api');
 const { startTr069TokenRenewer } = require('./tr069-token-renewer');
 const { startIdevidTokenRenewer } = require('./idevid-token-renewer');
+const { commissionToken, startCommissionTokenRenewer } = require('./commission-token');
 const { issuerToken, boundedTtl, fetchIssuer } = require('./idevid-issuer');
 const { parseRoot } = require('./service-certificate-policy');
 const { mqttPeerAllowed } = require('./mqtt-service-policy');
@@ -482,6 +483,7 @@ async function startMqttServer() {
     const app = express();
     startTr069TokenRenewer();
     startIdevidTokenRenewer();
+    startCommissionTokenRenewer();
 
     // The issuing endpoint parses only a small request and is mounted before
     // the general logger so operator credentials and CSRs are never logged.
@@ -1008,7 +1010,7 @@ async function startMqttServer() {
     // the shared AppRole's role_id, then mint a fresh secret_id scoped (via
     // metadata, for audit traceability only — Vault has no native per-device
     // scoping for this shared role) to this specific device_id.
-    function vaultRequest(method, urlPath, body) {
+    function vaultRequest(method, urlPath, body, token) {
       return new Promise((resolve, reject) => {
         const vaultAddr = process.env.VAULT_ADDR;
         if (!vaultAddr) {
@@ -1016,7 +1018,7 @@ async function startMqttServer() {
         }
         const bodyStr = body ? JSON.stringify(body) : undefined;
         const url = new URL(urlPath, vaultAddr);
-        const headers = { 'X-Vault-Token': process.env.VAULT_COMMISSION_TOKEN || '' };
+        const headers = { 'X-Vault-Token': token };
         if (bodyStr) {
           headers['Content-Type'] = 'application/json';
           headers['Content-Length'] = Buffer.byteLength(bodyStr);
@@ -1045,14 +1047,12 @@ async function startMqttServer() {
     }
 
     async function vaultCommission(deviceId) {
-      if (!process.env.VAULT_COMMISSION_TOKEN) {
-        throw new Error('VAULT_COMMISSION_TOKEN not configured on this server');
-      }
+      const token = commissionToken(process.env);
       const role = process.env.VAULT_APPROLE_ROLE || 'my-app-role';
 
-      const roleIdResp = await vaultRequest('GET', `/v1/auth/approle/role/${role}/role-id`);
+      const roleIdResp = await vaultRequest('GET', `/v1/auth/approle/role/${role}/role-id`, null, token);
       if (!roleIdResp.data || !roleIdResp.data.role_id) {
-        throw new Error(`Unexpected Vault role-id response: ${JSON.stringify(roleIdResp)}`);
+        throw new Error('Unexpected Vault role-id response');
       }
 
       const secretIdResp = await vaultRequest('POST', `/v1/auth/approle/role/${role}/secret-id`, {
@@ -1060,9 +1060,9 @@ async function startMqttServer() {
           commissioned_device_id: deviceId,
           commissioned_at: new Date().toISOString()
         })
-      });
+      }, token);
       if (!secretIdResp.data || !secretIdResp.data.secret_id) {
-        throw new Error(`Unexpected Vault secret-id response: ${JSON.stringify(secretIdResp)}`);
+        throw new Error('Unexpected Vault secret-id response');
       }
 
       return { role_id: roleIdResp.data.role_id, secret_id: secretIdResp.data.secret_id };
