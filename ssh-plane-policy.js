@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const https = require('node:https');
 
 // New plane-specific certificates are bound to the decimal SoC serial.  Keep
 // the legacy endpoint's looser validation in mqtt.js for compatibility, but do
@@ -12,7 +13,6 @@ const PUBLIC_KEY_PATTERN = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521
 const MAX_USER_TTL_MINUTES = 1440;
 const LOGIN_ACCOUNT_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 const MAX_HOST_TTL_HOURS = 8760;
-const CA_READ_TOKEN_ENV = 'VAULT_SSH_CA_READ_TOKEN';
 
 const PLANE_POLICIES = Object.freeze({
   host: Object.freeze({
@@ -182,15 +182,53 @@ function getPlaneCaConfig(plane, kind, env = process.env) {
   }
 
   const mountEnv = isUser ? policy.userMountEnv : policy.hostMountEnv;
-  requireConfigured(env, [mountEnv, CA_READ_TOKEN_ENV], `${plane} ${kind} CA retrieval`);
+  requireConfigured(env, [mountEnv], `${plane} ${kind} CA retrieval`);
+  if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(env[mountEnv])) {
+    throw requestError(`Invalid ${plane} ${kind} CA mount`, 503);
+  }
   return {
     plane,
     kind,
     mount: env[mountEnv],
-    token: env[CA_READ_TOKEN_ENV],
-    mountEnv,
-    tokenEnv: CA_READ_TOKEN_ENV
+    mountEnv
   };
+}
+
+// Vault exposes SSH CA public keys without authentication. Never fall back to
+// a different mount, send credentials, or accept an unverified HTTPS peer.
+function fetchPlaneCaPublicKey(plane, kind, env = process.env, request = https.request) {
+  const ca = getPlaneCaConfig(plane, kind, env);
+  let base;
+  try { base = new URL(env.VAULT_ADDR); } catch (_) {
+    throw requestError('Vault HTTPS address is not configured', 503);
+  }
+  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+    throw requestError('Invalid Vault HTTPS address', 503);
+  }
+  const url = new URL(`/v1/${ca.mount}/public_key`, base);
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method: 'GET' }, res => {
+      const chunks = [];
+      let size = 0;
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`Vault public key request failed (HTTP ${res.statusCode})`));
+      }
+      res.on('data', chunk => {
+        size += chunk.length;
+        if (size > 16384) return req.destroy(new Error('Vault public key response too large'));
+        chunks.push(chunk);
+      });
+      res.on('error', reject);
+      res.on('end', () => {
+        try { resolve(assertPublicKey(Buffer.concat(chunks).toString('utf8'))); }
+        catch (_) { reject(new Error('Vault returned an invalid SSH public key')); }
+      });
+    });
+    req.setTimeout(10000, () => req.destroy(new Error('Vault public key request timed out')));
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 function rejectCallerControlled(fields, request) {
@@ -303,6 +341,7 @@ module.exports = {
   PLANE_POLICIES,
   PUBLIC_KEY_PATTERN,
   buildPlaneSignAudit,
+  fetchPlaneCaPublicKey,
   getPlaneCaConfig,
   resolvePlaneHostIssueRequest,
   resolvePlaneUserSignRequest

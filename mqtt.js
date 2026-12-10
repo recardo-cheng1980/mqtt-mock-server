@@ -16,6 +16,7 @@ const { mqttPeerAllowed } = require('./mqtt-service-policy');
 const { parseTrustedRoots, isFactoryPeer, ReadinessChallenges, clientPublishAllowed, forwardAllowed } = require('./commission-readiness');
 const {
   buildPlaneSignAudit,
+  fetchPlaneCaPublicKey,
   getPlaneCaConfig,
   resolvePlaneHostIssueRequest,
   resolvePlaneUserSignRequest
@@ -920,12 +921,7 @@ async function startMqttServer() {
     }
 
     async function vaultSshPlaneCaPubkey(plane, kind) {
-      const ca = getPlaneCaConfig(plane, kind, process.env);
-      const response = await vaultSshPlaneRequest('GET', ca.mount, ca.token, 'config/ca');
-      if (!response.data || !response.data.public_key) {
-        throw new Error(`Unexpected Vault ${plane}/${kind} CA response`);
-      }
-      return response.data.public_key;
+      return fetchPlaneCaPublicKey(plane, kind, process.env);
     }
 
     async function vaultSshPlaneSign(signRequest) {
