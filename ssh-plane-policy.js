@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const https = require('node:https');
+const { userSigningToken } = require('./ssh-user-tokens');
 
 // New plane-specific certificates are bound to the decimal SoC serial.  Keep
 // the legacy endpoint's looser validation in mqtt.js for compatibility, but do
@@ -269,9 +270,12 @@ function resolvePlaneUserSignRequest(plane, body, env = process.env) {
   const rolePolicy = policy.roles[request.role];
   requireConfigured(
     env,
-    [policy.userMountEnv, rolePolicy.roleEnv, rolePolicy.tokenEnv],
+    [policy.userMountEnv, rolePolicy.roleEnv],
     `${plane}/${request.role} signing`
   );
+  let vaultToken;
+  try { vaultToken = userSigningToken(env, rolePolicy.tokenEnv); }
+  catch (_) { throw requestError(`${plane}/${request.role} signing token unavailable`, 503); }
   const ttl = validateUserTtl(env[rolePolicy.ttlEnv] || '1440m', `${plane}/${request.role}`);
 
   return {
@@ -288,7 +292,7 @@ function resolvePlaneUserSignRequest(plane, body, env = process.env) {
     fingerprint: publicKeyFingerprint(publicKey),
     vaultMount: env[policy.userMountEnv],
     vaultRole: env[rolePolicy.roleEnv],
-    vaultToken: env[rolePolicy.tokenEnv],
+    vaultToken,
     ttl,
     // DMZ transit certificates are pty-only.  The approved second-hop model
     // imports a separate target key/certificate into /run/user/<uid> on DMZ,

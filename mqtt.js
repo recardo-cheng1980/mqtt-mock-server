@@ -13,6 +13,7 @@ const { createTr069IssuerHandler } = require('./tr069-issuer-api');
 const { startTr069TokenRenewer } = require('./tr069-token-renewer');
 const { startIdevidTokenRenewer } = require('./idevid-token-renewer');
 const { commissionToken, startCommissionTokenRenewer } = require('./commission-token');
+const { startUserTokenRenewer } = require('./ssh-user-tokens');
 const { issuerToken, boundedTtl, fetchIssuer } = require('./idevid-issuer');
 const { parseRoot } = require('./service-certificate-policy');
 const { mqttPeerAllowed } = require('./mqtt-service-policy');
@@ -484,6 +485,7 @@ async function startMqttServer() {
     startTr069TokenRenewer();
     startIdevidTokenRenewer();
     startCommissionTokenRenewer();
+    startUserTokenRenewer();
 
     // The issuing endpoint parses only a small request and is mounted before
     // the general logger so operator credentials and CSRs are never logged.

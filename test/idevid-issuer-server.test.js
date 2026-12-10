@@ -15,7 +15,7 @@ test('real IDevID API uses file token and issuer-bounded TTL', { timeout: 30000 
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const name of ['mqtt.js','mqtt-client-trust.js','mqtt-service-policy.js','service-certificate-policy.js',
     'tr069-client-policy-api.js','tr069-issuer-api.js','tr069-token-renewer.js','idevid-issuer.js','idevid-token-renewer.js', 'commission-token.js',
-    'operational-client-ca.pem','log-tail.js','ssh-sign-policy.js','ssh-plane-policy.js','clamav-api.js','commission-readiness.js','package.json']) {
+    'operational-client-ca.pem','log-tail.js','ssh-sign-policy.js','ssh-plane-policy.js', 'ssh-user-tokens.js','clamav-api.js','commission-readiness.js','package.json']) {
     fs.copyFileSync(path.join(src,name),path.join(dir,name));
   }
   fs.symlinkSync(path.join(src,'node_modules'),path.join(dir,'node_modules'),'dir');

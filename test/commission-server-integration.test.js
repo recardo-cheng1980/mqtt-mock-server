@@ -15,7 +15,7 @@ test('real broker challenges the authenticated device before publishing a commis
   const src = path.resolve(__dirname, '..');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commission-integration-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'idevid-issuer.js', 'idevid-token-renewer.js', 'commission-token.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
+  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'idevid-issuer.js', 'idevid-token-renewer.js', 'commission-token.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'ssh-user-tokens.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
     fs.copyFileSync(path.join(src, name), path.join(dir, name));
   }
   fs.symlinkSync(path.join(src, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
@@ -53,6 +53,15 @@ test('real broker challenges the authenticated device before publishing a commis
     '-addext','subjectAltName=IP:127.0.0.1','-keyout','vault.key','-out','vault.crt']);
   const tokenFile=path.join(dir,'vault-commission.token');
   fs.writeFileSync(tokenFile,'fixture-commission-token\n',{mode:0o600});
+  const roles=['HOST_ADMIN','AUDITOR','OT_ADMIN','OT_OPERATOR','DMZ_ADMIN','IT_ADMIN'];
+  const sshEnv={SSH_SIGN_API_KEY:'fixture-ssh-key'};
+  for (const role of roles) {
+    const file=path.join(dir,`ssh-${role}.token`);
+    fs.writeFileSync(file,`token-${role}\n`,{mode:0o600});
+    sshEnv[`VAULT_SSH_USER_TOKEN_${role}_FILE`]=file;
+    sshEnv[`VAULT_SSH_USER_ROLE_${role}`]=role.toLowerCase().replaceAll('_','-')+'-login';
+  }
+  for (const plane of ['HOST','OTNS','DMZNS','ITNS']) sshEnv[`VAULT_SSH_USER_MOUNT_${plane}`]=`ssh_user_${plane.toLowerCase()}`;
   const vaultCalls=[];
   const vault=https.createServer({key:fs.readFileSync(path.join(dir,'vault.key')),
     cert:fs.readFileSync(path.join(dir,'vault.crt'))},(req,res)=>{
@@ -61,6 +70,7 @@ test('real broker challenges the authenticated device before publishing a commis
       if(req.url==='/v1/auth/token/renew-self') return res.end(JSON.stringify({auth:{renewable:true,lease_duration:2592000}}));
       if(req.url==='/v1/auth/approle/role/my-app-role/role-id') return res.end(JSON.stringify({data:{role_id:'fixture-role'}}));
       if(req.url==='/v1/auth/approle/role/my-app-role/secret-id') return res.end(JSON.stringify({data:{secret_id:'fixture-secret'}}));
+      if(/^\/v1\/ssh_user_[a-z]+\/sign\//.test(req.url)) return res.end(JSON.stringify({data:{signed_key:'ssh-ed25519-cert-v01@openssh.com fixture'}}));
       res.writeHead(404).end();
     });
   });
@@ -84,6 +94,7 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
       IDEVID_CA_ISSUER_CN:'Factory CA', IDEVID_SUBJECT_SUFFIX:'factory.example',
       NODE_EXTRA_CA_CERTS:path.join(dir,'vault.crt'), VAULT_ADDR:`https://127.0.0.1:${vault.address().port}`,
       VAULT_COMMISSION_TOKEN_FILE:tokenFile, VAULT_COMMISSION_TOKEN:'legacy-token',
+      ...sshEnv,
       MQTT_OPERATIONAL_CA_FILE:path.join(dir,'certs','operational-ca.crt')}
   });
   let childOutput='';
@@ -133,6 +144,21 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
   const operations=vaultCalls.filter(call=>call.path.includes('/auth/approle/'));
   assert.deepEqual(operations.map(call=>call.path),['/v1/auth/approle/role/my-app-role/role-id','/v1/auth/approle/role/my-app-role/secret-id']);
   assert.ok(operations.every(call=>call.token==='fixture-commission-token'));
+  const publicKey='ssh-ed25519 '+Buffer.alloc(32,1).toString('base64');
+  for (const [plane,role,expected] of [
+    ['host','host-admin','HOST_ADMIN'],['host','auditor','AUDITOR'],
+    ['dmzns','host-admin','HOST_ADMIN'],['dmzns','auditor','AUDITOR'],
+    ['dmzns','ot-admin','OT_ADMIN'],['dmzns','ot-operator','OT_OPERATOR'],
+    ['dmzns','dmz-admin','DMZ_ADMIN'],['otns','ot-admin','OT_ADMIN'],
+    ['otns','ot-operator','OT_OPERATOR'],['itns','it-admin','IT_ADMIN']]) {
+    const response=await fetch(`${base}/api/ssh-sign/${plane}`,{method:'POST',
+      headers:{'Content-Type':'application/json','X-SSH-Sign-Key':'fixture-ssh-key'},
+      body:JSON.stringify({public_key:publicKey,role,device_id:'kms-123',engineer_id:'test-user'})});
+    assert.equal(response.status,200,`${plane}/${role}`);
+    const used=vaultCalls.at(-1);
+    assert.equal(used.path,`/v1/ssh_user_${plane}/sign/${role}-login`);
+    assert.equal(used.token,`token-${expected}`);
+  }
   async function brokerAccepts(prefix, port = mqttPort) {
     const basename = prefix === 'device' ? 'device' : `${prefix}-client`;
     const client=tls.connect({host:'127.0.0.1',port,rejectUnauthorized:false,
