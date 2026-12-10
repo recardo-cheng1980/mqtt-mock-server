@@ -8,6 +8,11 @@ const { createLogFile, createLogsHandler } = require('./log-tail');
 const { buildSshSignAudit, resolveSshSignRequest } = require('./ssh-sign-policy');
 const { createClamavRouter } = require('./clamav-api');
 const { loadOperationalClientCa } = require('./mqtt-client-trust');
+const { createTr069ClientPolicyHandler } = require('./tr069-client-policy-api');
+const { createTr069IssuerHandler } = require('./tr069-issuer-api');
+const { startTr069TokenRenewer } = require('./tr069-token-renewer');
+const { parseRoot } = require('./service-certificate-policy');
+const { mqttPeerAllowed } = require('./mqtt-service-policy');
 const { parseTrustedRoots, isFactoryPeer, ReadinessChallenges, clientPublishAllowed, forwardAllowed } = require('./commission-readiness');
 const {
   buildPlaneSignAudit,
@@ -133,7 +138,31 @@ async function startMqttServer() {
       rejectUnauthorized: true
     };
 
-    const server = tls.createServer(options, aedes.handle);
+    const idevidRoots = fs.existsSync('./certs/idevid-ca.crt')
+      ? parseTrustedRoots(fs.readFileSync('./certs/idevid-ca.crt')) : [];
+    const mqttPolicy = {
+      mode: process.env.MQTT_SERVICE_SAN_MODE || 'migration',
+      domain: process.env.MQTT_CLIENT_DOMAIN || 'mqtt-client.csyang.org',
+      root: parseRoot(brokerCaCerts[0]), factoryRoots: idevidRoots,
+      factoryIssuer: process.env.IDEVID_CA_ISSUER_CN,
+      factorySuffix: process.env.IDEVID_SUBJECT_SUFFIX
+    };
+    if (!['migration', 'strict'].includes(mqttPolicy.mode) ||
+        !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(mqttPolicy.domain) ||
+        idevidRoots.some(root => root.fingerprint256 === mqttPolicy.root.fingerprint256) ||
+        (mqttPolicy.mode === 'strict' && (!idevidRoots.length ||
+          !mqttPolicy.factoryIssuer || !mqttPolicy.factorySuffix))) {
+      throw new Error('invalid MQTT service SAN policy configuration');
+    }
+    console.log(`[mqtt-service-policy] mode=${mqttPolicy.mode}`);
+    const server = tls.createServer(options, (socket) => {
+      if (!mqttPeerAllowed(socket, mqttPolicy)) {
+        console.warn('[mqtt-service-policy] client rejected');
+        socket.destroy();
+        return;
+      }
+      aedes.handle(socket);
+    });
     const PORT = 8443;
 
     // THE actual missing piece: with rejectUnauthorized:true, Node does its
@@ -161,8 +190,6 @@ async function startMqttServer() {
 
     // Track connected MQTT clients
     const connectedClients = new Map();
-    const idevidRoots = fs.existsSync('./certs/idevid-ca.crt')
-      ? parseTrustedRoots(fs.readFileSync('./certs/idevid-ca.crt')) : [];
     const readiness = new ReadinessChallenges({
       publish: (deviceId, requestId, callback) => aedes.publish({
         topic: `commission/${deviceId}/readiness-request`, qos: 1, retain: false,
@@ -450,6 +477,23 @@ async function startMqttServer() {
 
     //The http part
     const app = express();
+    startTr069TokenRenewer();
+
+    // The issuing endpoint parses only a small request and is mounted before
+    // the general logger so operator credentials and CSRs are never logged.
+    const tr069Json = express.json({ limit: '16kb' });
+    app.post('/api/v1/tr069-bootstrap/:deviceId', (req, res, next) => {
+      tr069Json(req, res, (err) => {
+        if (err) return res.status(err.status === 413 ? 413 : 400).json({ status: 'error' });
+        return next();
+      });
+    }, createTr069IssuerHandler());
+
+    // This receives a public client certificate from the ACS mTLS proxy.
+    // Mount before the general header logger so device certificate contents
+    // are not copied into application logs. The proxy verifies possession.
+    app.get('/api/v1/tr069/client-certificate-policy', createTr069ClientPolicyHandler());
+
     app.use(express.json({ limit: '10mb' }));  // AVC reports can be large
 
     // Detection-uplink API. Mounted before the access logger below so a

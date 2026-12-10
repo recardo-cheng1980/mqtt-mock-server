@@ -102,6 +102,9 @@ services:
       # from "this cert's CN just happens to match the naming pattern".
       - IDEVID_CA_ISSUER_CN=${IDEVID_CA_ISSUER_CN:-}
       - IDEVID_SUBJECT_SUFFIX=${IDEVID_SUBJECT_SUFFIX:-provision.csyang.org}
+      # Switch to strict only after all operational MQTT leaves carry the URI SAN.
+      - MQTT_SERVICE_SAN_MODE=${MQTT_SERVICE_SAN_MODE:-migration}
+      - MQTT_CLIENT_DOMAIN=${MQTT_CLIENT_DOMAIN:-mqtt-client.csyang.org}
       # IDevID issuance (Endpoint B, POST /api/idevid-issue/:deviceId) —
       # operator-facing, plain HTTPS, separate dedicated Vault PKI mount from
       # the operational pki/sign/gateway mount (factory/enrollment CA kept
@@ -111,6 +114,19 @@ services:
       - VAULT_IDEVID_PKI_ROLE=${VAULT_IDEVID_PKI_ROLE:-idevid}
       - VAULT_IDEVID_TTL=${VAULT_IDEVID_TTL:-87600h}
       - IDEVID_ISSUE_API_KEY=${IDEVID_ISSUE_API_KEY:-}
+      # ACS client policy checks use only public, independently pinned CA
+      # material and exact device/service SANs; they never prove TLS key possession.
+      - TR069_CLIENT_CA_FILE=${TR069_CLIENT_CA_FILE:-/app/operational-client-ca.pem}
+      - TR069_CLIENT_CA_SHA256=${TR069_CLIENT_CA_SHA256:-f949fb098c4b07e3a3f9e5d19f110abcd232dfb7e5c088f13ec6dd3bbdf28bf5}
+      - TR069_CLIENT_DOMAIN=${TR069_CLIENT_DOMAIN:-tr069-client.csyang.org}
+      # Operator key and Vault token are read from owner-only host-mounted
+      # files. No issuance is possible until both paths are configured.
+      - TR069_OPERATOR_KEY_FILE=${TR069_OPERATOR_KEY_FILE:-/app/commission-state/tr069-issuer/operator.key}
+      - TR069_VAULT_TOKEN_FILE=${TR069_VAULT_TOKEN_FILE:-/app/commission-state/tr069-issuer/vault-token}
+      - TR069_VAULT_PKI_MOUNT=${TR069_VAULT_PKI_MOUNT:-pki}
+      - TR069_VAULT_PKI_ROLE=${TR069_VAULT_PKI_ROLE:-tr069-bootstrap}
+      - TR069_ISSUER_STATE_DIR=${TR069_ISSUER_STATE_DIR:-/app/commission-state/tr069-issuer}
+      - TR069_ISSUER_RENEW_SECONDS=${TR069_ISSUER_RENEW_SECONDS:-21600}
       # Server-initiated commissioning command/status API intentionally uses
       # IDEVID_ISSUE_API_KEY above (operator-approved shared credential).
       - COMMISSION_STATE_DIR=/app/commission-state

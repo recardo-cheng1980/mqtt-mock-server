@@ -12,7 +12,7 @@ test('real server starts a fresh log and exposes recent CA errors', { timeout: 3
   const src = path.resolve(__dirname, '..');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mqtt-server-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
+  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
     fs.copyFileSync(path.join(src, name), path.join(dir, name));
   }
   fs.symlinkSync(path.join(src, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
@@ -58,12 +58,26 @@ net.Server.prototype.listen = function(...args) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   assert.ok(ready, 'server did not start');
+  assert.equal((await fetch(base + '/api/v1/tr069/client-certificate-policy', {
+    headers: { 'X-Client-Cert': 'fixture-certificate-marker' }
+  })).status, 503);
+  assert.equal((await fetch(base + '/api/v1/tr069-bootstrap/kms-123', { method:'POST',
+    headers:{'Content-Type':'application/json','X-TR069-Issue-Key':'fixture-issue-marker'},
+    body:JSON.stringify({csr:'fixture-csr-marker'}) })).status, 503);
+  assert.equal((await fetch(base + '/api/v1/tr069-bootstrap/kms-123', { method:'POST',
+    headers:{'Content-Type':'application/json','X-TR069-Issue-Key':'fixture-malformed-secret'},
+    body:'{fixture-malformed-csr' })).status, 400);
+  assert.equal((await fetch(base + '/api/v1/tr069-bootstrap/kms-123', { method:'POST',
+    headers:{'Content-Type':'application/json','X-TR069-Issue-Key':'fixture-oversize-secret'},
+    body:JSON.stringify({csr:'fixture-large-csr'.repeat(2000)}) })).status, 413);
   assert.equal((await fetch(base + '/api/ssh-user-ca-pubkey/host')).status, 503);
   const response = await fetch(base + '/api/logs?tail=100', { headers: { 'X-SSH-Sign-Key': 'fixture-key' } });
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.match(body.logs, /\[ssh-plane-ca\] host\/user CA fetch failed/);
   assert.doesNotMatch(body.logs, /fixture-key/);
+  assert.doesNotMatch(body.logs, /fixture-certificate-marker/);
+  assert.doesNotMatch(body.logs, /fixture-issue-marker|fixture-csr-marker|fixture-malformed|fixture-oversize|fixture-large/);
   assert.equal(fs.readFileSync(path.join(dir, 'logs', 'mqtt-server.log'), 'utf8'), 'old log retained\n');
   assert.equal(fs.readdirSync(path.join(dir, 'logs')).filter((name) => name !== 'mqtt-server.log').length, 1);
   child.kill('SIGTERM');

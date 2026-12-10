@@ -14,7 +14,7 @@ test('real broker challenges the authenticated device before publishing a commis
   const src = path.resolve(__dirname, '..');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commission-integration-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
+  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
     fs.copyFileSync(path.join(src, name), path.join(dir, name));
   }
   fs.symlinkSync(path.join(src, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
@@ -37,6 +37,15 @@ test('real broker challenges the authenticated device before publishing a commis
       '-keyout',`${prefix}-client.key`,'-out',`${prefix}-client.csr`]);
     run(['x509','-req','-in',`${prefix}-client.csr`,'-CA',`certs/${prefix}-ca.crt`,
       '-CAkey',`${prefix}-ca.key`,'-CAcreateserial','-out',`${prefix}-client.crt`,'-days','1']);
+  }
+  for (const service of ['mqtt', 'tr069']) {
+    const name = `kms-123.${service}-client.csyang.org`;
+    run(['req','-newkey','rsa:2048','-nodes','-subj',`/CN=${name}`,
+      '-keyout',`${service}-client.key`,'-out',`${service}-client.csr`]);
+    fs.writeFileSync(path.join(dir, `${service}.ext`), `extendedKeyUsage=clientAuth\nsubjectAltName=DNS:${name},URI:urn:wnc:device:IQ9075-123:service:${service}\n`);
+    run(['x509','-req','-in',`${service}-client.csr`,'-CA','certs/operational-ca.crt',
+      '-CAkey','operational-ca.key','-CAcreateserial','-out',`${service}-client.crt`,
+      '-days','1','-extfile',`${service}.ext`]);
   }
   fs.copyFileSync(path.join(dir,'certs/old-ca.crt'),path.join(dir,'certs/root-ca.crt'));
   const freePort = async () => {
@@ -94,10 +103,11 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
   assert.equal((await post('ready')).status,202);
   for (let n=0; n<20 && commands===0; n++) await new Promise(resolve=>setTimeout(resolve,25));
   assert.equal(commands,1);
-  async function brokerAccepts(prefix) {
-    const client=tls.connect({host:'127.0.0.1',port:mqttPort,rejectUnauthorized:false,
-      key:fs.readFileSync(path.join(dir,`${prefix}-client.key`)),
-      cert:fs.readFileSync(path.join(dir,`${prefix}-client.crt`))});
+  async function brokerAccepts(prefix, port = mqttPort) {
+    const basename = prefix === 'device' ? 'device' : `${prefix}-client`;
+    const client=tls.connect({host:'127.0.0.1',port,rejectUnauthorized:false,
+      key:fs.readFileSync(path.join(dir,`${basename}.key`)),
+      cert:fs.readFileSync(path.join(dir,`${basename}.crt`))});
     return await new Promise(resolve => {
       let done=false;
       const finish=value=>{ if (!done) { done=true; clearTimeout(timer); client.destroy(); resolve(value); } };
@@ -111,6 +121,26 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
   }
   assert.equal(await brokerAccepts('operational'), true, 'new operational client CA is trusted');
   assert.equal(await brokerAccepts('old'), false, 'old operational client CA is rejected');
+  assert.equal(await brokerAccepts('mqtt'), true, 'MQTT service identity is accepted');
+  assert.equal(await brokerAccepts('tr069'), false, 'same-root TR-069 identity is rejected');
+  const strictHttpPort = await freePort(), strictMqttPort = await freePort();
+  const strictChild = spawn(process.execPath, [path.join(dir, 'mqtt.js')], {
+    cwd: dir, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: dir, NODE_OPTIONS: `--require=${shim}`,
+      TEST_HTTP_PORT: String(strictHttpPort), TEST_MQTT_PORT: String(strictMqttPort),
+      MQTT_OPERATIONAL_CA_FILE: path.join(dir, 'certs', 'operational-ca.crt'),
+      MQTT_SERVICE_SAN_MODE: 'strict', IDEVID_CA_ISSUER_CN: 'Factory CA', IDEVID_SUBJECT_SUFFIX: 'factory.example' }
+  });
+  t.after(() => { if (strictChild.exitCode === null) strictChild.kill('SIGTERM'); });
+  for (let n=0; n<100; n++) {
+    if (strictChild.exitCode !== null) throw new Error(`strict server exited ${strictChild.exitCode}`);
+    try { if ((await fetch(`http://127.0.0.1:${strictHttpPort}/version`)).ok) break; } catch (_) {}
+    await new Promise(resolve => setTimeout(resolve, 100));
+    if (n===99) throw new Error('strict server did not start');
+  }
+  assert.equal(await brokerAccepts('mqtt', strictMqttPort), true, 'strict mode accepts MQTT URI');
+  assert.equal(await brokerAccepts('device', strictMqttPort), true, 'strict mode accepts factory IDevID');
+  assert.equal(await brokerAccepts('operational', strictMqttPort), false, 'strict mode rejects legacy operational leaf');
+  assert.equal(await brokerAccepts('tr069', strictMqttPort), false, 'strict mode rejects TR-069 URI');
   // The live combined broker accepts both identities. A separate operational
   // listener proves it can trust LDevID while rejecting a factory IDevID.
   const operationalOnly=tls.createServer({
