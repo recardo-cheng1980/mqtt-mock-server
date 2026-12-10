@@ -2,3 +2,5 @@ FROM nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54
 
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY client-ca.crt /etc/tr069/client-ca.crt
+COPY tr069-policy.conf.template /etc/tr069/tr069-policy.conf.template
+COPY --chmod=0755 25-tr069-policy.sh /docker-entrypoint.d/25-tr069-policy.sh

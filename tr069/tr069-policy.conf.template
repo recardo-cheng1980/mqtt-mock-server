@@ -1,0 +1,19 @@
+resolver 127.0.0.11 valid=60s;
+location = /_tr069_client_policy {
+    internal;
+    set $tr069_policy_url "${TR069_POLICY_URL}";
+    proxy_pass $tr069_policy_url;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_pass_request_headers off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host "${TR069_POLICY_HOST}";
+    proxy_set_header User-Agent "IQ9075-TR069-ACS/1.0";
+    proxy_set_header X-Client-Cert $ssl_client_escaped_cert;
+    proxy_ssl_server_name on;
+    proxy_ssl_name "${TR069_POLICY_HOST}";
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 10s;
+}
