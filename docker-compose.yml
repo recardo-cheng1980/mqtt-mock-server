@@ -151,6 +151,7 @@ services:
       # Server-initiated commissioning command/status API intentionally uses
       # IDEVID_ISSUE_API_KEY above (operator-approved shared credential).
       - COMMISSION_STATE_DIR=/app/commission-state
+      - SERVICE_ROTATION_OPERATOR_KEY_FILE=${SERVICE_ROTATION_OPERATOR_KEY_FILE:-/app/commission-state/service-rotation/operator.key}
       # SSH host-identity issuance (POST /api/ssh-host-issue/:deviceId) —
       # operator-facing, production-line provisioning of
       # /var/persist/ssh-trust/host/ on the device. Reuses VAULT_SSH_MOUNT

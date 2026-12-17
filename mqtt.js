@@ -18,6 +18,7 @@ const { issuerToken, boundedTtl, fetchIssuer } = require('./idevid-issuer');
 const { parseRoot } = require('./service-certificate-policy');
 const { mqttPeerAllowed } = require('./mqtt-service-policy');
 const { MqttRevocation, configuration: revocationConfiguration, serial: canonicalSerial, unavailableRevocation } = require('./mqtt-revocation');
+const { services: operationalRotationServices, createServiceRotation } = require('./service-rotation');
 const { parseTrustedRoots, isFactoryPeer, ReadinessChallenges, clientPublishAllowed, forwardAllowed, verifyMqttDevice } = require('./commission-readiness');
 const {
   buildPlaneSignAudit,
@@ -267,6 +268,11 @@ async function startMqttServer() {
     // no Vault material: the legacy IDevID-authenticated request/result flow
     // remains responsible for that exchange after the DUT accepts a command.
     const COMMISSION_STATE_DIR = process.env.COMMISSION_STATE_DIR || path.join(__dirname, 'commission-state');
+    const serviceRotation = createServiceRotation({
+      directory: path.join(COMMISSION_STATE_DIR, 'service-rotation'),
+      keyFile: process.env.SERVICE_ROTATION_OPERATOR_KEY_FILE || path.join(COMMISSION_STATE_DIR, 'service-rotation', 'operator.key'),
+      publish: (packet, callback) => aedes.publish(packet, callback)
+    });
     const COMMISSION_STATE_FILE = path.join(COMMISSION_STATE_DIR, 'commands.json');
     if (!fs.existsSync(COMMISSION_STATE_DIR)) fs.mkdirSync(COMMISSION_STATE_DIR, { recursive: true, mode: 0o700 });
     const commissionCommands = new Map();
@@ -419,6 +425,17 @@ async function startMqttServer() {
     aedes.on('publish', function (packet, client) {
       if (client) {
         console.log(`收到來自 ${client.id} 的訊息，主題: ${packet.topic}`);
+      }
+
+      const rotationStatus = /^commission\/([^/]+)\/service-rotation-status$/.exec(packet.topic);
+      if (rotationStatus && client) {
+        if (packet.retain || packet.payload.length > 2048) return;
+        try {
+          const authenticated = isFactoryPeer(client, rotationStatus[1], idevidRoots,
+            process.env.IDEVID_CA_ISSUER_CN, process.env.IDEVID_SUBJECT_SUFFIX);
+          serviceRotation.acknowledge(rotationStatus[1], JSON.parse(packet.payload.toString()), authenticated);
+        } catch (_) { console.warn('[service-rotation] device status rejected'); }
+        return;
       }
 
       const mqttRevocationStatus = /^commission\/([^/]+)\/mqtt-revocation-status$/.exec(packet.topic);
@@ -585,6 +602,7 @@ async function startMqttServer() {
 
     // 建立觸發輪替的 HTTP POST 路由
     app.post('/api/rotate/:deviceId', (req, res) => {
+      if (operationalRotationServices.has(req.body?.service)) return serviceRotation.submit(req, res);
       const deviceId = req.params.deviceId;
       const requestPayload = { ...req.body };
 
@@ -621,6 +639,7 @@ async function startMqttServer() {
         });
       });
     });
+    app.get('/api/rotate/:deviceId/:requestId', serviceRotation.status);
 
     // Docker pull endpoint — publishes to kms/<deviceId>/pull
     app.post('/api/pull/:deviceId', (req, res) => {

@@ -64,8 +64,8 @@ class ReadinessChallenges {
 function clientPublishAllowed(client, packet, roots, expectedIssuer, subjectSuffix) {
   if (packet.topic.startsWith('$SYS/')) return false;
   if (/^commission\/[^/]+\/(?:command|result|readiness-request)$/.test(packet.topic)) return false;
-  if (/^kms\/[^/]+\/(?:revoke|recover-mqtt)\/v1$/.test(packet.topic)) return false;
-  const match = /^commission\/([^/]+)\/(?:request|command-status|readiness-response|mqtt-revocation-status)$/.exec(packet.topic);
+  if (/^kms\/[^/]+\/(?:revoke|recover-mqtt|rotate-operational)\/v1$/.test(packet.topic)) return false;
+  const match = /^commission\/([^/]+)\/(?:request|command-status|readiness-response|mqtt-revocation-status|service-rotation-status)$/.exec(packet.topic);
   return !match || (!packet.retain && isFactoryPeer(client, match[1], roots, expectedIssuer, subjectSuffix));
 }
 
@@ -80,10 +80,10 @@ function verifyMqttDevice(client, deviceId, policy) {
 }
 
 function forwardAllowed(client, packet, roots, expectedIssuer, subjectSuffix, policy) {
-  const command = /^kms\/([^/]+)\/(revoke|recover-mqtt)\/v1$/.exec(packet.topic);
+  const command = /^kms\/([^/]+)\/(revoke|recover-mqtt|rotate-operational)\/v1$/.exec(packet.topic);
   if (command) return isFactoryPeer(client, command[1], roots, expectedIssuer, subjectSuffix) ||
     (command[2] === 'revoke' && verifyMqttDevice(client, command[1], policy));
-  const status = /^commission\/([^/]+)\/mqtt-revocation-status$/.exec(packet.topic);
+  const status = /^commission\/([^/]+)\/(?:mqtt-revocation-status|service-rotation-status)$/.exec(packet.topic);
   if (status) return isFactoryPeer(client, status[1], roots, expectedIssuer, subjectSuffix);
   const match = /^commission\/([^/]+)\/(?:result|command|readiness-request)$/.exec(packet.topic);
   return !match || isFactoryPeer(client, match[1], roots, expectedIssuer, subjectSuffix);

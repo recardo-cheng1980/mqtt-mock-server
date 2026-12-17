@@ -16,7 +16,7 @@ test('real broker challenges the authenticated device before publishing a commis
   const src = path.resolve(__dirname, '..');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commission-integration-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'mqtt-revocation.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'idevid-issuer.js', 'idevid-token-renewer.js', 'commission-token.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'ssh-user-tokens.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
+  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'mqtt-revocation.js', 'service-rotation.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'idevid-issuer.js', 'idevid-token-renewer.js', 'commission-token.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'ssh-user-tokens.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
     fs.copyFileSync(path.join(src, name), path.join(dir, name));
   }
   fs.symlinkSync(path.join(src, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
@@ -55,6 +55,10 @@ test('real broker challenges the authenticated device before publishing a commis
     '-addext','subjectAltName=IP:127.0.0.1','-keyout','vault.key','-out','vault.crt']);
   const tokenFile=path.join(dir,'vault-commission.token');
   fs.writeFileSync(tokenFile,'fixture-commission-token\n',{mode:0o600});
+  const rotationDir=path.join(dir,'commission-state','service-rotation');
+  fs.mkdirSync(rotationDir,{recursive:true,mode:0o700});
+  const rotationKey='a'.repeat(64);
+  fs.writeFileSync(path.join(rotationDir,'operator.key'),rotationKey,{mode:0o600});
   const roles=['HOST_ADMIN','AUDITOR','OT_ADMIN','OT_OPERATOR','DMZ_ADMIN','IT_ADMIN'];
   const sshEnv={SSH_SIGN_API_KEY:'fixture-ssh-key'};
   for (const role of roles) {
@@ -117,11 +121,11 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
   await new Promise((resolve,reject) => { socket.once('secureConnect',resolve); socket.once('error',reject); });
   const parser=mqtt.parser(); socket.on('data',chunk=>parser.parse(chunk));
   const send=packet=>socket.write(mqtt.generate(packet));
-  let reportReady=true, commands=0, commissionResult;
+  let reportReady=true, commands=0, commissionResult, rotations=0;
   const subscribed = new Promise(resolve => parser.on('packet', packet => {
     if (packet.cmd==='connack') send({cmd:'subscribe',messageId:1,qos:1,subscriptions:[
       {topic:'commission/kms-123/readiness-request',qos:0},{topic:'commission/kms-123/command',qos:0},
-      {topic:'commission/kms-123/result',qos:0}]});
+      {topic:'commission/kms-123/result',qos:0},{topic:'kms/+/rotate-operational/v1',qos:0}]});
     if (packet.cmd==='suback') resolve();
     if (packet.cmd==='publish' && packet.topic.endsWith('/readiness-request')) {
       const request=JSON.parse(packet.payload.toString());
@@ -130,9 +134,39 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
     }
     if (packet.cmd==='publish' && packet.topic.endsWith('/command')) commands++;
     if (packet.cmd==='publish' && packet.topic.endsWith('/result')) commissionResult=JSON.parse(packet.payload.toString());
+    if (packet.cmd==='publish' && packet.topic.endsWith('/rotate-operational/v1')) {
+      assert.equal(packet.topic, 'kms/kms-123/rotate-operational/v1');
+      assert.equal(packet.retain, false);
+      rotations++;
+      const {request_id,service}=JSON.parse(packet.payload.toString());
+      send({cmd:'publish',topic:'commission/kms-123/service-rotation-status',qos:0,
+        payload: JSON.stringify({version:1,request_id,service,state:'completed',selection_confirmed:true,reloaded:true})});
+    }
   }));
   send({cmd:'connect',protocolId:'MQTT',protocolVersion:4,clientId:'factory-test',clean:true,keepalive:30});
   await subscribed;
+  const rotateHeaders={'Content-Type':'application/json','X-Service-Rotation-Key':rotationKey};
+  const rotate=(service, id, headers=rotateHeaders, device='kms-123')=>fetch(`${base}/api/rotate/${device}`,{
+    method:'POST',headers,body:JSON.stringify({service,request_id:id})});
+  assert.equal((await rotate('tr069-client','denied',{'Content-Type':'application/json'})).status,403);
+  assert.equal((await rotate('tr069-client','foreign',rotateHeaders,'kms-456')).status,202);
+  for (const service of ['ldap-dmz','ldap-it','syslog','tr069-client']) {
+    const response=await rotate(service,`fixture-${service}`);
+    assert.ok([200,202].includes(response.status));
+    const statusUrl=response.headers.get('location');
+    let record;
+    for (let n=0;n<30;n++) {
+      record=await (await fetch(base+statusUrl,{headers:rotateHeaders})).json();
+      if (record.state==='completed') break;
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    assert.equal(record.state,'completed');
+    assert.equal(record.service,service);
+    assert.equal(record.reloaded,true);
+    assert.equal((await rotate(service,`fixture-${service}`)).status,200);
+  }
+  assert.equal(rotations,4);
+  assert.equal((await rotate('syslog','fixture-tr069-client')).status,409);
   const post=key=>fetch(`${base}/api/v1/devices/kms-123/commission-commands`,{method:'POST',
     headers:{'Content-Type':'application/json','X-Commission-Command-Key':'test-operator','Idempotency-Key':key},body:'{}'});
   reportReady=false;
