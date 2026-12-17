@@ -183,6 +183,10 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
   assert.equal(await brokerAccepts('old'), false, 'old operational client CA is rejected');
   assert.equal(await brokerAccepts('mqtt'), true, 'MQTT service identity is accepted');
   assert.equal(await brokerAccepts('tr069'), false, 'same-root TR-069 identity is rejected');
+  const generated = await fetch(base+'/api/rotate/kms-123', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({service:'fixture'})});
+  assert.match((await generated.json()).delivered_payload.request_id,/^[0-9a-f-]{36}$/);
+  const explicit = await fetch(base+'/api/rotate/kms-123', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({service:'fixture',request_id:'stable-operator-id'})});
+  assert.equal((await explicit.json()).delivered_payload.request_id,'stable-operator-id');
   const strictHttpPort = await freePort(), strictMqttPort = await freePort();
   const strictChild = spawn(process.execPath, [path.join(dir, 'mqtt.js')], {
     cwd: dir, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: dir, NODE_OPTIONS: `--require=${shim}`,

@@ -586,11 +586,15 @@ async function startMqttServer() {
     // 建立觸發輪替的 HTTP POST 路由
     app.post('/api/rotate/:deviceId', (req, res) => {
       const deviceId = req.params.deviceId;
-      const requestPayload = req.body; // 取得 HTTP 傳入的 JSON
+      const requestPayload = { ...req.body };
 
       // 檢查 Payload 格式是否正確
       if (!requestPayload || !requestPayload.service) {
         return res.status(400).json({ error: '無效的請求：缺少必要的 JSON 欄位' });
+      }
+      if (requestPayload.request_id === undefined) requestPayload.request_id = crypto.randomUUID();
+      if (typeof requestPayload.request_id !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(requestPayload.request_id)) {
+        return res.status(400).json({ error: 'invalid request_id' });
       }
 
       // 構建要發布的 MQTT 封包

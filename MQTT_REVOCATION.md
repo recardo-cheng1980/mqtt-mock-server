@@ -60,6 +60,13 @@ intent and blocks the target while the server reconciles the signed CRL.
 Reusing an ID for different input is HTTP 409. Repeating a completed recovery
 does not create another key. An offline device cannot acknowledge immediately.
 
+The existing `POST /api/rotate/:deviceId` bridge also carries a stable
+`request_id` in every QoS 1 command. It generates an ID if omitted and returns
+it in `delivered_payload`. Operators should supply their own ID before the
+first request and reuse it for HTTP retries, including a lost HTTP response;
+retrying without an ID creates a new operation. This does not automatically
+reconcile a DUT rotation interrupted after recording its pending intent.
+
 ## MQTT/DUT behavior
 
 Server-only topics `kms/<device>/revoke/v1` and
