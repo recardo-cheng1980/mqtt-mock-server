@@ -37,6 +37,8 @@ function fixture(t) {
   run('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'factory-client.key', '-out', 'factory-client.csr', '-subj', '/CN=kms-123.provision.example');
   fs.writeFileSync(path.join(dir, 'factory.ext'), 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=clientAuth\n');
   run('x509', '-req', '-in', 'factory-client.csr', '-CA', 'factory.crt', '-CAkey', 'factory.key', '-CAcreateserial', '-out', 'factory-client.crt', '-days', '2', '-extfile', 'factory.ext');
+  const factory = serial(new crypto.X509Certificate(read('factory-client.crt')).serialNumber);
+  certificates.set(factory, { pem: read('factory-client.crt'), name: 'factory-client' });
   const crl = () => { run('ca', '-config', 'ca.conf', '-gencrl', '-out', 'crl.pem'); return read('crl.pem'); };
   let currentCrl = crl(), posts = 0, failAfterRevoke = false, unavailable = false;
   const revoked = new Set(), sent = [];
@@ -60,7 +62,7 @@ function fixture(t) {
   } };
   const manager = () => new MqttRevocation(config, hooks);
   const peer = number => ({ authorized: true, getPeerCertificate: () => ({ raw: new crypto.X509Certificate(certificates.get(number).pem).raw }) });
-  return { dir, config, hooks, manager, read, old, replacement, foreign, otherService, sent, peer,
+  return { dir, config, hooks, manager, read, old, replacement, foreign, otherService, factory, sent, peer,
     omitFromCrl(number) {
       const rows = read('index').split('\n').filter(row => !row || serial(row.split('\t')[3]) !== number);
       fs.writeFileSync(path.join(dir, 'index'), rows.join('\n')); currentCrl = crl();
@@ -74,6 +76,7 @@ test('durable revocation, same request replay, restart and exact device/service 
   assert.equal(m.admits(f.peer(f.old)), true);
   await assert.rejects(m.submit('revoke', 'kms-123', { request_id: 'foreign', certificate_serial: f.foreign }), /not this device/);
   await assert.rejects(m.submit('revoke', 'kms-123', { request_id: 'wrong-service', certificate_serial: f.otherService }), /not this device/);
+  await assert.rejects(m.submit('revoke', 'kms-123', { request_id: 'factory-idevid', certificate_serial: f.factory }), /not this device/);
   assert.equal(f.posts, 0);
   const body = { request_id: 'one', certificate_serial: f.old };
   const result = await m.submit('revoke', 'kms-123', body);
@@ -141,7 +144,7 @@ test('CRL signature/freshness/version validation and cached fail-closed behavior
 });
 
 test('factory-authenticated recovery tracks new certificate and rejects spoofed/old status', async t => {
-  const f = fixture(t), m = f.manager(); await m.initialize();
+  const f = fixture(t), m = f.manager(); await m.initialize(); m.installed = true;
   await assert.rejects(m.submit('recover', 'kms-123', { request_id: 'early', certificate_serial: f.old }), /confirmed/);
   await m.submit('revoke', 'kms-123', { request_id: 'revoke', certificate_serial: f.old });
   await m.submit('recover', 'kms-123', { request_id: 'recover', certificate_serial: f.old });
@@ -151,6 +154,8 @@ test('factory-authenticated recovery tracks new certificate and rejects spoofed/
   assert.equal(await m.acknowledge('kms-123', { ...ack, new_certificate_serial: f.old }, true), false);
   assert.equal(await m.acknowledge('kms-123', ack, true), true);
   assert.equal(m.status(m.records.get('recover')).new_certificate_serial, f.replacement);
+  assert.equal(m.status(m.records.get('recover')).ca_revoked, true);
+  assert.equal(m.status(m.records.get('recover')).broker_enforced, true);
   const before = f.sent.length; await m.submit('recover', 'kms-123', { request_id: 'recover', certificate_serial: f.old });
   assert.equal(f.sent.length, before);
 });

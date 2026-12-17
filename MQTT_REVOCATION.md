@@ -6,6 +6,11 @@ persists intent, revokes the serial, verifies the signed CRL and blocks that
 serial before MQTT CONNECT. A matching factory IDevID connection receives the
 versioned command even after the operational connection is closed.
 
+Factory IDevID certificate/key material must never be revoked by this API.
+Bootstrap and provisioning identities are excluded. Only commissioned
+operational MQTT identity material is in scope; revocation stores a certificate
+tombstone and never directly deletes a TPM key or modifies IDevID files.
+
 The existing API container and state volume are used. No new container or CA
 is created. TLS authenticates the peer first; operational CRL admission runs
 before aedes.handle. A TLS cryptographic handshake alone does not prove MQTT

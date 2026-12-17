@@ -206,8 +206,11 @@ class MqttRevocation {
     } catch (_) { return false; }
   }
   status(record) {
+    const preceding = [...this.records.values()].find(item => item.kind === 'revoke' && item.device_id === record.device_id &&
+      item.certificate_serial === record.certificate_serial);
     return { version: 1, request_id: record.request_id, device_id: record.device_id, certificate_serial: record.certificate_serial,
-      kind: record.kind, ca_revoked: record.ca_revoked === true, broker_enforced: this.installed && record.kind === 'revoke',
+      kind: record.kind, ca_revoked: record.ca_revoked === true || (record.kind === 'recover' && preceding && preceding.ca_revoked === true) || false,
+      broker_enforced: this.installed && !!preceding,
       device_acknowledged: record.device_acknowledged === true, state: record.state,
       ...(record.new_certificate_serial ? { new_certificate_serial: record.new_certificate_serial,
         replacement_connected: this.connected(record.device_id, record.new_certificate_serial) } : {}) };
@@ -229,7 +232,7 @@ class MqttRevocation {
     if (!record.ca_revoked && !this.snapshot.revoked.has(record.certificate_serial)) throw new Error('revocation not confirmed in signed CRL');
     const updated = { ...record, ca_revoked: true, state: 'ca_revoked',
       confirmed_crl_pem: record.confirmed_crl_pem || this.snapshot.pem };
-    this.save(updated);
+    if (!record.ca_revoked || !record.confirmed_crl_pem) this.save(updated);
     // Factory IDevID receives this even after the operational peer is closed.
     // A later CRL may omit expired leaves. Keep the signed historical positive
     // proof, not just a boolean, without repeating an irreversible operation.
