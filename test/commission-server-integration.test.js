@@ -10,12 +10,13 @@ const tls = require('node:tls');
 const https = require('node:https');
 const mqtt = require('mqtt-packet');
 const { spawn, execFileSync } = require('node:child_process');
+const revocationEnvironment = require('./revocation-test-setup');
 
 test('real broker challenges the authenticated device before publishing a commission command', { timeout: 30000 }, async t => {
   const src = path.resolve(__dirname, '..');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commission-integration-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'idevid-issuer.js', 'idevid-token-renewer.js', 'commission-token.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'ssh-user-tokens.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
+  for (const name of ['mqtt.js', 'mqtt-client-trust.js', 'mqtt-service-policy.js', 'mqtt-revocation.js', 'service-certificate-policy.js', 'tr069-client-policy-api.js', 'tr069-issuer-api.js', 'tr069-token-renewer.js', 'idevid-issuer.js', 'idevid-token-renewer.js', 'commission-token.js', 'operational-client-ca.pem', 'log-tail.js', 'ssh-sign-policy.js', 'ssh-plane-policy.js', 'ssh-user-tokens.js', 'clamav-api.js', 'commission-readiness.js', 'package.json']) {
     fs.copyFileSync(path.join(src, name), path.join(dir, name));
   }
   fs.symlinkSync(path.join(src, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
@@ -33,7 +34,8 @@ test('real broker challenges the authenticated device before publishing a commis
     '-CAcreateserial','-out','device.crt','-days','1']);
   for (const prefix of ['operational', 'old']) {
     run(['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj',`/CN=${prefix} CA`,
-      '-keyout',`${prefix}-ca.key`,'-out',`certs/${prefix}-ca.crt`, '-addext','basicConstraints=critical,CA:TRUE']);
+      '-keyout',`${prefix}-ca.key`,'-out',`certs/${prefix}-ca.crt`, '-addext','basicConstraints=critical,CA:TRUE',
+      '-addext','keyUsage=critical,keyCertSign,cRLSign']);
     run(['req','-newkey','rsa:2048','-nodes','-subj',`/CN=${prefix}-client`,
       '-keyout',`${prefix}-client.key`,'-out',`${prefix}-client.csr`]);
     run(['x509','-req','-in',`${prefix}-client.csr`,'-CA',`certs/${prefix}-ca.crt`,
@@ -75,6 +77,8 @@ test('real broker challenges the authenticated device before publishing a commis
     });
   });
   await new Promise(resolve=>vault.listen(0,'127.0.0.1',resolve));
+  const revocationEnv = revocationEnvironment(dir, path.join(dir, 'certs/operational-ca.crt'),
+    path.join(dir, 'operational-ca.key'), `https://127.0.0.1:${vault.address().port}`);
   t.after(()=>new Promise(resolve=>vault.close(resolve)));
   const freePort = async () => {
     const s = net.createServer();
@@ -94,7 +98,7 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
       IDEVID_CA_ISSUER_CN:'Factory CA', IDEVID_SUBJECT_SUFFIX:'factory.example',
       NODE_EXTRA_CA_CERTS:path.join(dir,'vault.crt'), VAULT_ADDR:`https://127.0.0.1:${vault.address().port}`,
       VAULT_COMMISSION_TOKEN_FILE:tokenFile, VAULT_COMMISSION_TOKEN:'legacy-token',
-      ...sshEnv,
+      ...sshEnv, ...revocationEnv,
       MQTT_OPERATIONAL_CA_FILE:path.join(dir,'certs','operational-ca.crt')}
   });
   let childOutput='';
@@ -184,6 +188,7 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
     cwd: dir, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: dir, NODE_OPTIONS: `--require=${shim}`,
       TEST_HTTP_PORT: String(strictHttpPort), TEST_MQTT_PORT: String(strictMqttPort),
       MQTT_OPERATIONAL_CA_FILE: path.join(dir, 'certs', 'operational-ca.crt'),
+      ...revocationEnv, NODE_EXTRA_CA_CERTS: path.join(dir, 'vault.crt'),
       MQTT_SERVICE_SAN_MODE: 'strict', IDEVID_CA_ISSUER_CN: 'Factory CA', IDEVID_SUBJECT_SUFFIX: 'factory.example' }
   });
   t.after(() => { if (strictChild.exitCode === null) strictChild.kill('SIGTERM'); });

@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { verifyServiceCertificate } = require('./service-certificate-policy');
 
 function parseTrustedRoots(bundle) {
   const pems = bundle.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) || [];
@@ -63,13 +64,29 @@ class ReadinessChallenges {
 function clientPublishAllowed(client, packet, roots, expectedIssuer, subjectSuffix) {
   if (packet.topic.startsWith('$SYS/')) return false;
   if (/^commission\/[^/]+\/(?:command|result|readiness-request)$/.test(packet.topic)) return false;
-  const match = /^commission\/([^/]+)\/(?:request|command-status|readiness-response)$/.exec(packet.topic);
+  if (/^kms\/[^/]+\/(?:revoke|recover-mqtt)\/v1$/.test(packet.topic)) return false;
+  const match = /^commission\/([^/]+)\/(?:request|command-status|readiness-response|mqtt-revocation-status)$/.exec(packet.topic);
   return !match || (!packet.retain && isFactoryPeer(client, match[1], roots, expectedIssuer, subjectSuffix));
 }
 
-function forwardAllowed(client, packet, roots, expectedIssuer, subjectSuffix) {
+function verifyMqttDevice(client, deviceId, policy) {
+  try {
+    if (!/^kms-[0-9]{1,20}$/.test(deviceId) || !policy || !client || !client.conn || client.conn.authorized !== true) return false;
+    const peer = client.conn.getPeerCertificate();
+    return verifyServiceCertificate(new crypto.X509Certificate(peer.raw).toString(), {
+      roots: [policy.root], service: 'mqtt', expectedDomain: policy.domain, expectedSerial: deviceId.slice(4)
+    });
+  } catch (_) { return false; }
+}
+
+function forwardAllowed(client, packet, roots, expectedIssuer, subjectSuffix, policy) {
+  const command = /^kms\/([^/]+)\/(revoke|recover-mqtt)\/v1$/.exec(packet.topic);
+  if (command) return isFactoryPeer(client, command[1], roots, expectedIssuer, subjectSuffix) ||
+    (command[2] === 'revoke' && verifyMqttDevice(client, command[1], policy));
+  const status = /^commission\/([^/]+)\/mqtt-revocation-status$/.exec(packet.topic);
+  if (status) return isFactoryPeer(client, status[1], roots, expectedIssuer, subjectSuffix);
   const match = /^commission\/([^/]+)\/(?:result|command|readiness-request)$/.exec(packet.topic);
   return !match || isFactoryPeer(client, match[1], roots, expectedIssuer, subjectSuffix);
 }
 
-module.exports = { parseTrustedRoots, isFactoryPeer, ReadinessChallenges, clientPublishAllowed, forwardAllowed };
+module.exports = { parseTrustedRoots, isFactoryPeer, ReadinessChallenges, clientPublishAllowed, forwardAllowed, verifyMqttDevice };

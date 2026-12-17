@@ -140,6 +140,14 @@ services:
       - TR069_VAULT_PKI_ROLE=${TR069_VAULT_PKI_ROLE:-tr069-bootstrap}
       - TR069_ISSUER_STATE_DIR=${TR069_ISSUER_STATE_DIR:-/app/commission-state/tr069-issuer}
       - TR069_ISSUER_RENEW_SECONDS=${TR069_ISSUER_RENEW_SECONDS:-21600}
+      # Per-issuer MQTT revocation admission preserves the separate IDevID CA.
+      - MQTT_OPERATIONAL_CA_FILE=${MQTT_OPERATIONAL_CA_FILE:-/app/operational-client-ca.pem}
+      - MQTT_REVOCATION_PKI_MOUNT=${MQTT_REVOCATION_PKI_MOUNT:-pki}
+      - MQTT_REVOCATION_CA_SHA256=${MQTT_REVOCATION_CA_SHA256:-f949fb098c4b07e3a3f9e5d19f110abcd232dfb7e5c088f13ec6dd3bbdf28bf5}
+      - MQTT_REVOCATION_STATE_DIR=${MQTT_REVOCATION_STATE_DIR:-/app/commission-state/mqtt-revocation}
+      - MQTT_REVOCATION_OPERATOR_KEY_FILE=${MQTT_REVOCATION_OPERATOR_KEY_FILE:-/app/commission-state/mqtt-revocation/operator.key}
+      - MQTT_REVOCATION_VAULT_TOKEN_FILE=${MQTT_REVOCATION_VAULT_TOKEN_FILE:-/app/commission-state/mqtt-revocation/vault-token}
+      - MQTT_REVOCATION_REFRESH_SECONDS=${MQTT_REVOCATION_REFRESH_SECONDS:-300}
       # Server-initiated commissioning command/status API intentionally uses
       # IDEVID_ISSUE_API_KEY above (operator-approved shared credential).
       - COMMISSION_STATE_DIR=/app/commission-state

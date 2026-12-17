@@ -17,7 +17,8 @@ const { startUserTokenRenewer } = require('./ssh-user-tokens');
 const { issuerToken, boundedTtl, fetchIssuer } = require('./idevid-issuer');
 const { parseRoot } = require('./service-certificate-policy');
 const { mqttPeerAllowed } = require('./mqtt-service-policy');
-const { parseTrustedRoots, isFactoryPeer, ReadinessChallenges, clientPublishAllowed, forwardAllowed } = require('./commission-readiness');
+const { MqttRevocation, configuration: revocationConfiguration, serial: canonicalSerial, unavailableRevocation } = require('./mqtt-revocation');
+const { parseTrustedRoots, isFactoryPeer, ReadinessChallenges, clientPublishAllowed, forwardAllowed, verifyMqttDevice } = require('./commission-readiness');
 const {
   buildPlaneSignAudit,
   fetchPlaneCaPublicKey,
@@ -160,14 +161,41 @@ async function startMqttServer() {
       throw new Error('invalid MQTT service SAN policy configuration');
     }
     console.log(`[mqtt-service-policy] mode=${mqttPolicy.mode}`);
+    let revocation;
+    try {
+      revocation = new MqttRevocation(revocationConfiguration(process.env));
+      await revocation.initialize();
+    } catch (_) {
+      console.error('[mqtt-revocation] configuration/state unavailable; operational admission denied, factory recovery preserved');
+      revocation = unavailableRevocation(mqttPolicy.root);
+    }
     const server = tls.createServer(options, (socket) => {
-      if (!mqttPeerAllowed(socket, mqttPolicy)) {
+      if (!mqttPeerAllowed(socket, mqttPolicy) || !revocation.admits(socket)) {
         console.warn('[mqtt-service-policy] client rejected');
         socket.destroy();
         return;
       }
       aedes.handle(socket);
     });
+    revocation.installed = true;
+    const brokerClients = () => aedes.clients instanceof Map ? [...aedes.clients.values()] : Object.values(aedes.clients || {});
+    revocation.disconnect = () => {
+      for (const client of brokerClients()) {
+        if (client.conn && !revocation.admits(client.conn)) client.conn.destroy();
+      }
+    };
+    revocation.connected = (deviceId, number) => brokerClients().some(client => {
+      try {
+        const leaf = client.conn.getPeerCertificate();
+        return leaf && canonicalSerial(leaf.serialNumber) === number &&
+          verifyMqttDevice(client, deviceId, mqttPolicy);
+      } catch (_) { return false; }
+    });
+    revocation.publish = (deviceId, kind, command) => new Promise((resolve, reject) => {
+      aedes.publish({ topic: `kms/${deviceId}/${kind === 'revoke' ? 'revoke' : 'recover-mqtt'}/v1`, qos: 1,
+        retain: true, payload: Buffer.from(JSON.stringify(command)) }, error => error ? reject(new Error('MQTT command publication failed')) : resolve());
+    });
+    revocation.start();
     const PORT = 8443;
 
     // THE actual missing piece: with rejectUnauthorized:true, Node does its
@@ -215,7 +243,7 @@ async function startMqttServer() {
       // A wildcard subscription must not reveal commissioning secrets or
       // allow a different device to receive a server-only command.
       if (!forwardAllowed(client, packet, idevidRoots,
-        process.env.IDEVID_CA_ISSUER_CN, process.env.IDEVID_SUBJECT_SUFFIX)) return null;
+        process.env.IDEVID_CA_ISSUER_CN, process.env.IDEVID_SUBJECT_SUFFIX, mqttPolicy)) return null;
       return packet;
     };
 
@@ -393,6 +421,17 @@ async function startMqttServer() {
         console.log(`收到來自 ${client.id} 的訊息，主題: ${packet.topic}`);
       }
 
+      const mqttRevocationStatus = /^commission\/([^/]+)\/mqtt-revocation-status$/.exec(packet.topic);
+      if (mqttRevocationStatus && client) {
+        if (packet.retain || packet.payload.length > 2048) return;
+        let body;
+        try { body = JSON.parse(packet.payload.toString()); } catch (_) { return; }
+        const authenticated = isFactoryPeer(client, mqttRevocationStatus[1], idevidRoots,
+          process.env.IDEVID_CA_ISSUER_CN, process.env.IDEVID_SUBJECT_SUFFIX);
+        void revocation.acknowledge(mqttRevocationStatus[1], body, authenticated).catch(() => console.error('[mqtt-revocation] device status rejected'));
+        return;
+      }
+
       const readinessMatch = /^commission\/([^/]+)\/readiness-response$/.exec(packet.topic);
       if (readinessMatch && client) {
         let payload;
@@ -486,6 +525,8 @@ async function startMqttServer() {
     startIdevidTokenRenewer();
     startCommissionTokenRenewer();
     startUserTokenRenewer();
+    // Separate operator credential; mount before general request logging.
+    revocation.mount(app, express);
 
     // The issuing endpoint parses only a small request and is mounted before
     // the general logger so operator credentials and CSRs are never logged.
