@@ -24,6 +24,7 @@ const {
   buildPlaneSignAudit,
   fetchPlaneCaPublicKey,
   getPlaneCaConfig,
+  resolveAccountBoundPlaneUserSignRequest,
   resolvePlaneHostIssueRequest,
   resolvePlaneUserSignRequest
 } = require('./ssh-plane-policy');
@@ -963,7 +964,7 @@ async function startMqttServer() {
         }
         const body = payload === undefined ? undefined : JSON.stringify(payload);
         const url = new URL(`/v1/${mount}/${operation}`, vaultAddr);
-        const headers = { 'X-Vault-Token': token };
+        const headers = { 'X-Vault-Token': token, 'User-Agent': 'IQ9075-SSH-Sign-Client/2.0' };
         if (body !== undefined) {
           headers['Content-Type'] = 'application/json';
           headers['Content-Length'] = Buffer.byteLength(body);
@@ -1415,7 +1416,8 @@ async function startMqttServer() {
         });
     });
 
-    app.post('/api/ssh-sign/:plane', (req, res) => {
+    function planeUserSignHandler(accountBound) {
+      return (req, res) => {
       const apiKey = process.env.SSH_SIGN_API_KEY;
       if (!apiKey) {
         console.error('[ssh-plane-sign] SSH_SIGN_API_KEY not configured — refusing all requests (fail closed)');
@@ -1427,7 +1429,8 @@ async function startMqttServer() {
 
       let signRequest;
       try {
-        signRequest = resolvePlaneUserSignRequest(req.params.plane, req.body || {}, process.env);
+        const resolve = accountBound ? resolveAccountBoundPlaneUserSignRequest : resolvePlaneUserSignRequest;
+        signRequest = resolve(req.params.plane, req.body || {}, process.env);
       } catch (err) {
         const statusCode = err.statusCode || 400;
         if (statusCode >= 500) {
@@ -1448,6 +1451,7 @@ async function startMqttServer() {
             principal: signRequest.principal,
             certificate: signed.certificate
           };
+          if (accountBound) response.login_account = signRequest.loginAccount;
           if (signed.serial_number !== undefined) response.certificate_serial = signed.serial_number;
           if (signed.valid_after !== undefined) response.valid_after = signed.valid_after;
           if (signed.valid_before !== undefined) response.valid_before = signed.valid_before;
@@ -1461,7 +1465,10 @@ async function startMqttServer() {
           );
           res.status(502).json({ status: 'error', message: err.message });
         });
-    });
+      };
+    }
+    app.post('/api/ssh-sign/:plane', planeUserSignHandler(false));
+    app.post('/api/v2/ssh-sign/:plane', planeUserSignHandler(true));
 
     app.post('/api/ssh-host-issue/:plane/:deviceId', (req, res) => {
       const apiKey = process.env.SSH_SIGN_API_KEY;

@@ -71,8 +71,12 @@ test('real broker challenges the authenticated device before publishing a commis
   const vaultCalls=[];
   const vault=https.createServer({key:fs.readFileSync(path.join(dir,'vault.key')),
     cert:fs.readFileSync(path.join(dir,'vault.crt'))},(req,res)=>{
-    vaultCalls.push({path:req.url,token:req.headers['x-vault-token']});
-    req.resume(); req.on('end',()=>{
+    const call = {path:req.url,token:req.headers['x-vault-token']};
+    vaultCalls.push(call);
+    let rawBody = '';
+    req.on('data', chunk => { rawBody += chunk; });
+    req.on('end',()=>{
+      call.body = rawBody ? JSON.parse(rawBody) : undefined;
       if(req.url==='/v1/auth/token/renew-self') return res.end(JSON.stringify({auth:{renewable:true,lease_duration:2592000}}));
       if(req.url==='/v1/auth/approle/role/my-app-role/role-id') return res.end(JSON.stringify({data:{role_id:'fixture-role'}}));
       if(req.url==='/v1/auth/approle/role/my-app-role/secret-id') return res.end(JSON.stringify({data:{secret_id:'fixture-secret'}}));
@@ -196,6 +200,22 @@ net.Server.prototype.listen=function(...a){if(typeof a[0]==='number'){a[0]=a[0]=
     const used=vaultCalls.at(-1);
     assert.equal(used.path,`/v1/ssh_user_${plane}/sign/${role}-login`);
     assert.equal(used.token,`token-${expected}`);
+    const account = 'operator02';
+    const bound = await fetch(`${base}/api/v2/ssh-sign/${plane}`, { method:'POST',
+      headers:{'Content-Type':'application/json','X-SSH-Sign-Key':'fixture-ssh-key'},
+      body:JSON.stringify({public_key:publicKey,role,device_id:'kms-123',engineer_id:account,login_account:account}) });
+    assert.equal(bound.status, 200, `v2 ${plane}/${role}`);
+    const certificate = await bound.json();
+    assert.equal(certificate.principal, `${role}:${account}@kms-123`);
+    assert.equal(certificate.login_account, account);
+    assert.equal(certificate.plane, plane);
+    assert.equal(vaultCalls.at(-1).body.valid_principals, certificate.principal);
+    const before = vaultCalls.length;
+    const missing = await fetch(`${base}/api/v2/ssh-sign/${plane}`, { method:'POST',
+      headers:{'Content-Type':'application/json','X-SSH-Sign-Key':'fixture-ssh-key'},
+      body:JSON.stringify({public_key:publicKey,role,device_id:'kms-123',engineer_id:account}) });
+    assert.equal(missing.status, 400);
+    assert.equal(vaultCalls.length, before, 'missing account never reaches Vault');
   }
   async function brokerAccepts(prefix, port = mqttPort) {
     const basename = prefix === 'device' ? 'device' : `${prefix}-client`;

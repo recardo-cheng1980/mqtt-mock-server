@@ -240,29 +240,42 @@ function rejectCallerControlled(fields, request) {
   }
 }
 
-function resolvePlaneUserSignRequest(plane, body, env = process.env) {
+function resolvePlaneUserSignRequest(plane, body, env = process.env, accountBound = false) {
   const policy = getPlanePolicy(plane);
+  if (accountBound && (!body || typeof body !== 'object' || Array.isArray(body))) {
+    throw requestError('Expected an account-bound signing request object', 400);
+  }
   const request = body && typeof body === 'object' ? body : {};
+  if (accountBound && ['role','device_id','engineer_id'].some(name => typeof request[name] !== 'string')) {
+    throw requestError('role, device_id and engineer_id must be strings', 400);
+  }
   const publicKey = assertPublicKey(request.public_key);
 
-  if (!request.role || !policy.roles[request.role]) {
+  if (!request.role || !Object.prototype.hasOwnProperty.call(policy.roles, request.role)) {
     throw requestError(`Role ${request.role || ''} is not allowed for plane ${plane}`, 400);
   }
   if (!request.device_id || !DEVICE_ID_PATTERN.test(request.device_id)) {
     throw requestError(`Invalid device_id: ${request.device_id || ''}`, 400);
   }
+  if (accountBound && (!/^kms-[0-9]{1,20}$/.test(request.device_id) || /[\r\n]/.test(request.device_id))) {
+    throw requestError('Expected a decimal SoC device ID with at most 20 digits', 400);
+  }
   if (!request.engineer_id || !ENGINEER_ID_PATTERN.test(request.engineer_id)) {
     throw requestError('Missing or malformed engineer_id', 400);
   }
-  if (Object.prototype.hasOwnProperty.call(request, 'login_account')) {
-    if (plane !== 'host' || !['host-admin', 'auditor'].includes(request.role)) {
+  const hasAccount = Object.prototype.hasOwnProperty.call(request, 'login_account');
+  if (accountBound && !hasAccount) {
+    throw requestError('login_account is required for account-bound certificates', 400);
+  }
+  if (hasAccount) {
+    if (!accountBound && (plane !== 'host' || !['host-admin', 'auditor'].includes(request.role))) {
       throw requestError('login_account is allowed only for Host host-admin or auditor certificates', 400);
     }
-    if (!LOGIN_ACCOUNT_PATTERN.test(request.login_account)) {
+    if (typeof request.login_account !== 'string' || !LOGIN_ACCOUNT_PATTERN.test(request.login_account) || /[\r\n]/.test(request.login_account)) {
       throw requestError('Missing or malformed login_account', 400);
     }
     if (request.engineer_id !== request.login_account) {
-      throw requestError('engineer_id must match login_account for account-bound Host certificates', 400);
+      throw requestError('engineer_id must match login_account for account-bound certificates', 400);
     }
   }
   rejectCallerControlled(['principal', 'target', 'ttl', 'vault_role', 'vault_mount', 'extensions'], request);
@@ -288,6 +301,7 @@ function resolvePlaneUserSignRequest(plane, body, env = process.env) {
       : `${rolePolicy.principal}@${request.device_id}`,
     deviceId: request.device_id,
     engineerId: request.engineer_id,
+    loginAccount: hasAccount ? request.login_account : undefined,
     publicKey,
     fingerprint: publicKeyFingerprint(publicKey),
     vaultMount: env[policy.userMountEnv],
@@ -299,6 +313,10 @@ function resolvePlaneUserSignRequest(plane, body, env = process.env) {
     // so no workstation agent capability is delegated to the transit zone.
     extensions: Object.freeze({ 'permit-pty': '' })
   };
+}
+
+function resolveAccountBoundPlaneUserSignRequest(plane, body, env = process.env) {
+  return resolvePlaneUserSignRequest(plane, body, env, true);
 }
 
 function resolvePlaneHostIssueRequest(plane, deviceId, body, env = process.env) {
@@ -347,6 +365,7 @@ module.exports = {
   buildPlaneSignAudit,
   fetchPlaneCaPublicKey,
   getPlaneCaConfig,
+  resolveAccountBoundPlaneUserSignRequest,
   resolvePlaneHostIssueRequest,
   resolvePlaneUserSignRequest
 };
