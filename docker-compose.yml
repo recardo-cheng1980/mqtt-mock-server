@@ -6,6 +6,8 @@ services:
       - "8443:8443"
     volumes:
       - /etc/app/certs:/app/certs:ro
+      - /etc/app/service-certs/mqtt/fullchain.pem:/app/certs/fullchain.pem:ro
+      - /etc/app/service-certs/mqtt/privkey.pem:/app/certs/privkey.pem:ro
       - mqtt-server-logs:/app/logs
       - /home/ubuntu/wnc/avc-report:/app/avc-reports
       - /home/ubuntu/wnc/commission-state:/app/commission-state
